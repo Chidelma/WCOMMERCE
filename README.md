@@ -1,75 +1,103 @@
-# WCOMMERCE Infrastructure Assessment
+# WCOMMERCE
 
-Pulumi infrastructure for deploying `infra-web` and `infra-api` to AWS on ECS Fargate with a simple, enterprise-style separation between the public storefront edge and the private application tier.
+An exercise in AWS infrastructure as code. [Pulumi](https://www.pulumi.com/) and
+TypeScript describe the network, load balancers and containers for a small web
+app and the private API behind it.
 
-## Goal
+It is not a web store. The two .NET apps are small samples that give the
+infrastructure something to run: `infra-api` returns a random weather forecast
+as JSON, and `infra-web` calls it and returns the same JSON.
 
-This project provisions a production-shaped AWS footprint for a split web and API workload. The stack creates networking, container registries, ECS services, load balancers, and clear trust boundaries without carrying unused infrastructure.
+## State
 
-## Project Layout
-
-- `index.ts`: Pulumi entrypoint.
-- `infra-api/`: containerized API service.
-- `infra-web/`: containerized storefront service.
-- `docker-compose.yml`: local composition helper.
-- `Pulumi*.yaml`: stack configuration files.
+- The TypeScript code passes its type check.
+- There are no automated tests.
+- The repository does not say whether the stack is running anywhere.
 
 ## Architecture
 
-The refactored design keeps the platform intentionally simple:
+```mermaid
+flowchart LR
+    Internet -->|80| WebLB[Public load balancer + WAF]
+    subgraph Private subnets
+        WebLB -->|5000| Web[infra-web, 2 tasks]
+        Web -->|80| ApiLB[Internal load balancer]
+        ApiLB -->|5000| Api[infra-api, 2 tasks]
+    end
+```
 
-- A public application load balancer receives internet traffic for the storefront.
-- Storefront ECS tasks run in private subnets with no public IPs.
-- An internal application load balancer fronts the API tier.
-- API ECS tasks also run in private subnets with no public IPs.
-- The storefront calls the API through the internal load balancer.
-- AWS WAF is attached only to the public load balancer.
+- Both apps run as ECS Fargate tasks in private subnets, with no public IP.
+- Only the web load balancer accepts traffic from the internet.
+- `frontend-sg` allows port `80` from the internet, and port `5000` between the
+  web load balancer and the web tasks.
+- `backend-sg` allows port `80` from the web tasks, and port `5000` between the
+  internal load balancer and the API tasks.
 
-To keep the trust model easy to reason about, the stack uses two security groups:
+## Project layout
 
-- `frontend-sg`: internet to public ALB on port `80`, and storefront ALB to web tasks on port `5000`.
-- `backend-sg`: web tasks to internal API ALB on port `80`, and internal API ALB to API tasks on port `5000`.
+| Path | What it holds |
+| --- | --- |
+| `index.ts` | Pulumi entry point |
+| `lib/` | Network, load balancers, ECS services and web firewall |
+| `infra-web/`, `infra-api/` | The two .NET apps and their Dockerfiles |
+| `docker-compose.yml` | Runs both apps on your machine |
+| `Pulumi.yaml`, `Pulumi.*.yaml` | Pulumi project and stack settings |
+| `buildspec.yml` | AWS CodeBuild steps that deploy the stack |
 
-The original version also created an RDS instance, but the application code does not use a database today. That layer was removed so the infrastructure stays aligned with the workload and remains easier to operate.
+## Run the apps locally
 
-## Local Requirements
+You need Docker with Compose. No AWS account is needed.
 
-- Node.js 20+
-- npm
-- Pulumi CLI
-- AWS CLI
+```bash
+docker compose up --build
+```
 
-## Local Validation
+- Web: <http://localhost:3000>
+- API: <http://localhost:5000/WeatherForecast>
+
+## Check the infrastructure code
+
+You need Node.js 20 or newer, and npm.
 
 ```bash
 npm ci
 npx tsc --noEmit
 ```
 
-## Deploying
+The GitHub workflow runs these same two commands on pull requests into `main`,
+or when started by hand. It does not preview or deploy the stack, and it needs
+no AWS or Pulumi settings.
+
+## Deploy
+
+You need the Pulumi CLI, Docker, and AWS credentials in your environment. This
+creates AWS resources that cost money.
 
 ```bash
+npm ci
 pulumi stack init dev
 pulumi config set aws:region <aws-region>
+pulumi preview
 pulumi up
 ```
 
-The stack expects valid AWS credentials in your environment. For GitHub Actions, the included workflow supports either OIDC role assumption or static AWS credentials plus a Pulumi backend or token configuration.
+Remove everything again with `pulumi destroy`.
 
-## GitHub Actions Configuration
+`buildspec.yml` runs `pulumi up` on the `dev` stack without a preview or a
+question. Read it before you connect it to AWS CodeBuild.
 
-Set these repository variables or secrets before enabling automated previews or applies:
+## Known limits
 
-- `vars.AWS_REGION`
-- `vars.PULUMI_STACK`
-- `vars.AWS_ROLE_TO_ASSUME` or `secrets.AWS_ACCESS_KEY_ID` plus `secrets.AWS_SECRET_ACCESS_KEY`
-- `secrets.PULUMI_ACCESS_TOKEN` or `vars.PULUMI_BACKEND_URL`
-- `secrets.PULUMI_CONFIG_PASSPHRASE` when the backend is passphrase protected
+- The apps use .NET 5, which no longer gets security updates.
+- The web firewall is attached to the public load balancer but has no rules, so
+  it blocks nothing.
+- The public load balancer uses HTTP only.
 
-## Cleanup
+## Contributing
 
-```bash
-pulumi destroy
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and the
+[code of conduct](CODE_OF_CONDUCT.md).
 
-This removes all resources created by the stack.
+## Licence
+
+[MIT](LICENSE)
